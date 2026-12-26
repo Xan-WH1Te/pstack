@@ -1,0 +1,49 @@
+name: pstack upstream PR
+
+on:
+  schedule:
+    - cron: '23 1 * * *'
+  workflow_dispatch:
+    inputs:
+      smoke:
+        description: 'Temporary test PR only. Exercise update, draft and cleanup.'
+        type: boolean
+        required: false
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: pstack-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'Xan-WH1Te/pstack' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      SMOKE: ${{ inputs.smoke && 'yes' || 'no' }}
+      GIT_TERMINAL_PROMPT: '0'
+      GH_PROMPT_DISABLED: '1'
+    steps:
+      - name: Fetch public refs without storing credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init --quiet
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git fetch --no-tags --quiet origin '+refs/heads/*:refs/remotes/origin/*'
+          git checkout -q --detach "$GITHUB_SHA"
+          git fetch --quiet --no-tags https://github.com/cursor/plugins.git refs/heads/main:refs/remotes/upstream/main
+      - name: Test synchronization logic and prepare candidate without credentials
+        run: |
+          python3 -B .github/pstack-sync/test_sync.py
+          python3 -B .github/pstack-sync/sync.py prepare
+      - name: Publish review request only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B .github/pstack-sync/sync.py publish
