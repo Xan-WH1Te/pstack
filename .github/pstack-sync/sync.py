@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 REPO = "Xan-WH1Te/pstack"
 TARGET = "codex-quality"
@@ -184,8 +185,27 @@ def remote(branch):
     return value.split()[0] if value else None
 
 
+def confirm(number, branch, expected, draft):
+    """GitHub can briefly serve the old head SHA after a successful push."""
+    for delay in (0, 1, 2, 4, 8, 15):
+        if delay:
+            time.sleep(delay)
+        pr = api(f"/pulls/{number}")
+        if (pr["state"] != "open" or pr.get("auto_merge") or
+                pr["base"]["ref"] != TARGET or pr["head"]["ref"] != branch or
+                pr["head"]["repo"]["full_name"] != REPO):
+            raise RuntimeError("PR state or target changed during publication")
+        if pr["head"]["sha"] == expected and pr["draft"] == draft:
+            if remote(branch) != expected:
+                raise RuntimeError("Branch changed during publication")
+            return pr
+        print(f"Waiting for PR #{number}: {pr['head']['sha'][:10]} -> {expected[:10]}, "
+              f"draft={pr['draft']} -> {draft}", flush=True)
+    raise RuntimeError(f"PR #{number} did not converge to the tested revision")
+
+
 def summary(text):
-    print(text)
+    print(text, flush=True)
     if "GITHUB_STEP_SUMMARY" in os.environ:
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf8") as f:
             f.write(text + "\n\n")
@@ -246,6 +266,7 @@ def publish(plan, branch, smoke=False):
             return None
     if pr and draft:
         draft_state(pr, True)
+    commit = previous
     if not same:
         parents = ["-p", base]
         if previous and previous != base:
@@ -257,14 +278,13 @@ def publish(plan, branch, smoke=False):
             "push", "origin", commit + ":refs/heads/" + branch)
     if pr:
         api("/pulls/"+str(pr["number"]), "PATCH", title=title, body=body)
-        if not draft:
+        if not draft and pr["draft"]:
+            # Only mark ready once GitHub shows the tested commit on this PR.
+            confirm(pr["number"], branch, commit, True)
             draft_state(pr, False)
     else:
         pr = api("/pulls", "POST", title=title, body=body, base=TARGET, head=branch, draft=draft)
-    result = api("/pulls/" + str(pr["number"]))
-    if (result["draft"] != draft or result["state"] != "open" or
-            result["head"]["sha"] != remote(branch) or result.get("auto_merge")):
-        raise RuntimeError("Unexpected PR state")
+    result = confirm(pr["number"], branch, commit, draft)
     summary(f"{check} · {result['html_url']} · draft={draft}")
     return result
 
@@ -290,9 +310,11 @@ def main():
         first = publish(plans[0], branch, True)
         again = publish(plans[0], branch, True)
         second = publish(plans[1], branch, True)
+        recovered = publish(plans[0], branch, True)
         if (first["number"] != again["number"] or first["number"] != second["number"]
                 or first["head"]["sha"] != again["head"]["sha"]
-                or first["head"]["sha"] == second["head"]["sha"] or not second["draft"]):
+                or first["head"]["sha"] == second["head"]["sha"] or not second["draft"]
+                or first["number"] != recovered["number"] or recovered["draft"]):
             raise RuntimeError("Smoke assertions failed")
     finally:
         pr = pull(branch)

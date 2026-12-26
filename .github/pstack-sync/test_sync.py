@@ -5,6 +5,7 @@ from io import StringIO
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import sync
 
@@ -19,6 +20,30 @@ def edit(tree, changes):
             else:
                 sync.put(env, name, body)
         return sync.git("write-tree", env=env)
+
+
+class Publication(unittest.TestCase):
+    def response(self, sha="tested", draft=True):
+        return dict(state="open", draft=draft, base={"ref":sync.TARGET},
+                    head={"sha":sha, "ref":"bot", "repo":{"full_name":sync.REPO}})
+
+    @patch("sync.time.sleep")
+    def test_eventual_consistency(self, sleep):
+        replies = [self.response("old"), self.response(draft=False), self.response()]
+        with patch("sync.api", side_effect=replies), patch("sync.remote", return_value="tested"):
+            self.assertEqual(sync.confirm(1, "bot", "tested", True), replies[-1])
+        self.assertEqual(sleep.call_count, 2)
+
+    @patch("sync.time.sleep")
+    def test_stale_or_unexpected_pr_never_passes(self, sleep):
+        with patch("sync.api", return_value=self.response("old")), self.assertRaises(RuntimeError):
+            sync.confirm(1, "bot", "tested", True)
+        with patch("sync.api", return_value=self.response()), patch("sync.remote", return_value="other"):
+            with self.assertRaises(RuntimeError):
+                sync.confirm(1, "bot", "tested", True)
+        bad = dict(self.response(), auto_merge={"enabled":True})
+        with patch("sync.api", return_value=bad), self.assertRaises(RuntimeError):
+            sync.confirm(1, "bot", "tested", True)
 
 
 class Trees(unittest.TestCase):
